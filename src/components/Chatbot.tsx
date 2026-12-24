@@ -7,7 +7,7 @@ interface Message {
 }
 
 interface ChatbotProps {
-  activeTab: 'home' | 'chat';
+  activeTab: 'studio' | 'reddit' | 'chat' | 'home';
   token: string | null;
 }
 

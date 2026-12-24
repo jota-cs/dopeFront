@@ -1,11 +1,28 @@
-import { useState, useEffect } from 'react';
-import { Auth } from './pages/Auth';
+import { useCallback, useState } from 'react';
 import { Chatbot } from './components/Chatbot';
+import { Auth } from './pages/Auth';
+import { RedditManager } from './pages/RedditManager';
+import { VideoStudio } from './pages/VideoStudio';
+import type { RedditStoryItem } from './types/studio.types';
+
+type AppTab = 'studio' | 'reddit' | 'chat' | 'home';
+
+const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: string }> = [
+  { id: 'studio', label: 'Video Studio', icon: '🎬' },
+  { id: 'reddit', label: 'Curadoria Reddit', icon: '🔥' },
+  { id: 'chat', label: 'Assistente IA', icon: '💬' },
+  { id: 'home', label: 'Visão Geral', icon: '⚡' },
+];
 
 export default function App() {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('@GeraEntretenimento:token'));
-  const [userName, setUserName] = useState<string>(localStorage.getItem('@GeraEntretenimento:userName') || 'Criador');
-  const [activeTab, setActiveTab] = useState<'home' | 'chat'>('home');
+  const [token, setToken] = useState<string | null>(
+    localStorage.getItem('@GeraEntretenimento:token'),
+  );
+  const [userName, setUserName] = useState<string>(
+    localStorage.getItem('@GeraEntretenimento:userName') || 'Criador',
+  );
+  const [activeTab, setActiveTab] = useState<AppTab>('studio');
+  const [selectedRedditPost, setSelectedRedditPost] = useState<RedditStoryItem | null>(null);
 
   function handleAuthSuccess(newToken: string, userId: string, name: string) {
     localStorage.setItem('@GeraEntretenimento:token', newToken);
@@ -13,47 +30,165 @@ export default function App() {
     localStorage.setItem('@GeraEntretenimento:userName', name);
     setToken(newToken);
     setUserName(name);
+    setActiveTab('studio');
   }
 
   function handleLogout() {
-    localStorage.clear();
+    localStorage.removeItem('@GeraEntretenimento:token');
+    localStorage.removeItem('@GeraEntretenimento:userId');
+    localStorage.removeItem('@GeraEntretenimento:userName');
     setToken(null);
-    setActiveTab('home');
+    setSelectedRedditPost(null);
+    setActiveTab('studio');
   }
 
+  const handleSelectPostForStudio = useCallback((post: RedditStoryItem) => {
+    setSelectedRedditPost(post);
+    setActiveTab('studio');
+  }, []);
+
+  const handleIncomingPostConsumed = useCallback(() => {
+    setSelectedRedditPost(null);
+  }, []);
+
   if (!token) {
-    return <Auth onAuthSuccess={handleAuthSuccess} />;
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100">
+        <Auth onAuthSuccess={handleAuthSuccess} />
+      </div>
+    );
   }
 
   return (
-    <div style={{ maxWidth: '800px', margin: '0 auto', padding: '40px', fontFamily: 'sans-serif' }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #eaeaea', paddingBottom: '20px' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: '24px' }}>Studio</h1>
-          <p style={{ margin: '5px 0 0 0', color: '#666' }}>Criador: <strong>{userName.toLocaleUpperCase()}</strong></p>
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* Top Studio Navbar */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-amber-500 text-lg font-black text-white shadow-lg shadow-orange-950/50">
+                D
+              </div>
+              <div>
+                <h1 className="text-base font-extrabold tracking-tight text-white">
+                  Dope AI Video Studio
+                </h1>
+                <p className="text-xs text-slate-400">
+                  Criador: <strong className="text-orange-400">{userName.toLocaleUpperCase()}</strong>
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="cursor-pointer rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-300 transition hover:bg-red-500/20 lg:hidden"
+            >
+              Sair
+            </button>
+          </div>
+
+          <nav className="flex flex-wrap items-center gap-1.5">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`cursor-pointer rounded-xl px-3.5 py-2 text-xs font-bold transition sm:text-sm ${
+                  activeTab === item.id
+                    ? 'bg-orange-600 text-white shadow-lg shadow-orange-950/50'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                }`}
+              >
+                <span className="mr-1.5">{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="ml-2 hidden cursor-pointer rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-300 transition hover:bg-red-500/20 lg:inline-flex"
+            >
+              Sair
+            </button>
+          </nav>
         </div>
-        <button onClick={handleLogout} style={{ padding: '8px 16px', background: '#ff4d4f', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>
-          Sair
-        </button>
       </header>
 
-      <nav style={{ display: 'flex', gap: '15px', marginTop: '20px', borderBottom: '1px solid #eee', paddingBottom: '10px' }}>
-        <button onClick={() => setActiveTab('home')} style={{ padding: '10px 20px', background: activeTab === 'home' ? '#0070f3' : '#f0f0f0', color: activeTab === 'home' ? '#fff' : '#000', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>
-          Início
-        </button>
-        <button onClick={() => setActiveTab('chat')} style={{ padding: '10px 20px', background: activeTab === 'chat' ? '#0070f3' : '#f0f0f0', color: activeTab === 'chat' ? '#fff' : '#000', border: 'none', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold' }}>
-          💬 Chatbot Gemini AI
-        </button>
-      </nav>
+      {/* Main Content */}
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {activeTab === 'studio' && (
+          <VideoStudio
+            incomingPost={selectedRedditPost}
+            onIncomingPostConsumed={handleIncomingPostConsumed}
+          />
+        )}
 
-      <main style={{ marginTop: '30px' }}>
-        {activeTab === 'home' ? (
-          <div style={{ background: '#f9f9f9', padding: '20px', borderRadius: '8px', border: '1px solid #eee' }}>
-            <h3 style={{ marginTop: 0 }}>Bem-vindo ao Dope AI Studio</h3>
-            <p>Estamos em desenvolvimento... Se você estiver lendo isso, você é gay</p>
+        {activeTab === 'reddit' && (
+          <RedditManager onSelectPostForStudio={handleSelectPostForStudio} />
+        )}
+
+        {activeTab === 'chat' && (
+          <div className="mx-auto max-w-4xl">
+            <Chatbot activeTab={activeTab} token={token} />
           </div>
-        ) : (
-          <Chatbot activeTab={activeTab} token={token} />
+        )}
+
+        {activeTab === 'home' && (
+          <section className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 md:col-span-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-500/15 px-3 py-1 text-xs font-semibold text-orange-400">
+                Pipeline Reddit → Vídeo Viral
+              </span>
+              <h2 className="mt-3 text-2xl font-extrabold tracking-tight text-white">
+                Bem-vindo ao Dope AI Studio
+              </h2>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-400">
+                Transforme histórias do Reddit em vídeos de alta retenção (9:16 ou 16:9) com
+                roteiro gerado por IA, narração dramática Gemini TTS ou microfone com teleprompter,
+                backgrounds procedurais offline e exportação direta no navegador a 30 FPS.
+              </p>
+              <div className="mt-5 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('studio')}
+                  className="cursor-pointer rounded-xl bg-orange-600 px-5 py-2.5 text-sm font-bold text-white shadow hover:bg-orange-500"
+                >
+                  🎬 Abrir Video Studio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('reddit')}
+                  className="cursor-pointer rounded-xl border border-slate-700 bg-slate-800 px-5 py-2.5 text-sm font-bold text-slate-100 hover:bg-slate-700"
+                >
+                  🔥 Importar Histórias do Reddit
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-6">
+              <h3 className="text-sm font-bold text-white">Fluxo Recomendado</h3>
+              <ol className="space-y-2.5 text-xs leading-relaxed text-slate-300">
+                <li>
+                  <strong className="text-orange-400">1.</strong> Importe um post em{' '}
+                  <em>Curadoria Reddit</em> ou use a história de exemplo.
+                </li>
+                <li>
+                  <strong className="text-orange-400">2.</strong> Gere o roteiro com tensão em{' '}
+                  <em>Roteiro &amp; Tensão</em>.
+                </li>
+                <li>
+                  <strong className="text-orange-400">3.</strong> Gere a narração com Gemini TTS ou
+                  grave com teleprompter.
+                </li>
+                <li>
+                  <strong className="text-orange-400">4.</strong> Escolha o modo visual e clique em{' '}
+                  <em>Renderizar &amp; Baixar Vídeo</em>.
+                </li>
+              </ol>
+            </div>
+          </section>
         )}
       </main>
     </div>

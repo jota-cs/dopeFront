@@ -36,8 +36,8 @@ export function Auth({ onAuthSuccess }: AuthProps) {
   }
 
   return (
-    <div style={{ padding: '40px', fontFamily: 'sans-serif', maxWidth: '400px', margin: '100px auto', border: '1px solid #eee', borderRadius: '8px', boxHighlight: '0 4px 12px rgba(0,0,0,0.05)' }}>
-      <h2 style={{ textAlign: 'center', marginTop: 0 }}>{isLogin ? 'Efetuar Login' : 'Criar Nova Conta'}</h2>
+    <div style={{ padding: '40px', fontFamily: 'sans-serif', maxWidth: '400px', margin: '100px auto', border: '1px solid #eee', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.05)' }}>
+    <h2 style={{ textAlign: 'center', marginTop: 0 }}>{isLogin ? 'Efetuar Login' : 'Criar Nova Conta'}</h2>
       <form onSubmit={handleAuth} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
         {!isLogin && (
           <input type="text" placeholder="Nome Completo" required value={name} onChange={e => setName(e.target.value)} style={{ padding: '10px', borderRadius: '4px', border: '1px solid #ccc' }} />
