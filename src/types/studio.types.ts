@@ -115,10 +115,9 @@ export interface GenerateThumbnailImageRequest {
 export interface ThumbnailVisualSettings {
   aspectRatio: AspectRatio;
   backdropMode: ThumbnailBackdropMode;
+  blurPx: number;
   dimOverlay: number;
-  cardTiltDeg: number;
-  showRedditCard: boolean;
-  showTensionGlow: boolean;
+  showMetrics: boolean;
   accentColor: string;
   cardTheme: RedditCardTheme;
 }

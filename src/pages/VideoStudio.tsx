@@ -107,23 +107,23 @@ function sanitizeThumbnailVariants(
   variants: ThumbnailConceptVariant[],
 ): ThumbnailConceptVariant[] {
   return variants.slice(0, 3).map((variant, idx) => {
-    const headline = variant.headline.trim().slice(0, 80) || 'HISTÓRIA VIRAL';
-    const rawHighlight = variant.highlightWord.trim().slice(0, 40);
-    const rawBadge = variant.badgeText.trim().slice(0, 36);
+    const headline = variant.headline.trim().slice(0, 160) || 'História do Reddit';
+    const highlightWord = variant.highlightWord.trim().slice(0, 40);
+    const badgeText = variant.badgeText.trim().slice(0, 36);
     const rawSubtext = variant.subtext.trim().slice(0, 120);
     const rawPrompt = variant.imagePrompt.trim().slice(0, 1200);
     return {
       ...variant,
       id: (variant.id || `thumb-${idx + 1}`).slice(0, 40),
-      angleLabel: (variant.angleLabel || 'Variação').slice(0, 60),
+      angleLabel: (variant.angleLabel || 'Sugestão').slice(0, 60),
       headline,
-      highlightWord: rawHighlight || headline.split(/\s+/)[0]?.slice(0, 40) || 'VIRAL',
-      badgeText: rawBadge || 'HISTÓRIA',
+      highlightWord,
+      badgeText,
       subtext: rawSubtext || 'Confira o desfecho completo no vídeo.',
       imagePrompt:
         rawPrompt.length >= 10
           ? rawPrompt
-          : 'Dramatic dark cinematic atmosphere, moody rim lighting, high contrast, no text, no letters, no watermarks.',
+          : 'Minimalist atmospheric blurred background scene matching the story context, soft depth of field bokeh, subtle moody lighting, no text, no letters, no watermarks.',
       recommendedAccentHex: normalizeHex6(variant.recommendedAccentHex),
     };
   });
@@ -222,12 +222,11 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   );
   const [thumbnailSettings, setThumbnailSettings] = useState<ThumbnailVisualSettings>({
     aspectRatio: '9:16',
-    backdropMode: 'ai_art',
-    dimOverlay: 0.42,
-    cardTiltDeg: -2,
-    showRedditCard: true,
-    showTensionGlow: true,
-    accentColor: SAMPLE_THUMBNAIL_CONCEPTS[0].recommendedAccentHex,
+    backdropMode: 'video_frame',
+    blurPx: 16,
+    dimOverlay: 0.38,
+    showMetrics: true,
+    accentColor: ACCENT_COLOR_OPTIONS[0].hex,
     cardTheme: 'dark',
   });
   const [thumbnailModelTier, setThumbnailModelTier] = useState<ThumbnailModelTier>('balanced');
@@ -243,6 +242,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const [customThumbnailLabel, setCustomThumbnailLabel] = useState<string>('');
   const aiThumbnailBackdropUrlRef = useRef<string | null>(null);
   const customThumbnailBackdropUrlRef = useRef<string | null>(null);
+  const autoFrameCaptureSuppressedRef = useRef<boolean>(false);
 
   // Produção Rápida (1 Clique)
   const [quickSelection, setQuickSelection] = useState<QuickProductionSelection>({
@@ -364,6 +364,42 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       prev.aspectRatio === aspectRatio ? prev : { ...prev, aspectRatio },
     );
   }, [aspectRatio]);
+
+  // Libera nova auto-captura ao trocar background ou proporção da thumbnail
+  useEffect(() => {
+    autoFrameCaptureSuppressedRef.current = false;
+    setVideoFrameBackdropDataUrl(null);
+  }, [
+    background.proceduralPreset,
+    background.type,
+    background.videoUrl,
+    thumbnailSettings.aspectRatio,
+  ]);
+
+  // Auto-captura inteligente do frame limpo do vídeo ao abrir aba ou preview de thumbnail
+  useEffect(() => {
+    const isThumbnailActive = leftTab === 'thumbnail' || previewMode === 'thumbnail';
+    if (!isThumbnailActive) return;
+    if (videoFrameBackdropDataUrl || autoFrameCaptureSuppressedRef.current) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const dataUrl = canvasHandleRef.current?.captureBackgroundFrameDataUrl(
+        thumbnailSettings.aspectRatio,
+      );
+      if (dataUrl) {
+        setVideoFrameBackdropDataUrl(dataUrl);
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    leftTab,
+    previewMode,
+    thumbnailSettings.aspectRatio,
+    videoFrameBackdropDataUrl,
+  ]);
 
   // Cleanup de ObjectURLs ao desmontar
   useEffect(() => {
@@ -919,13 +955,14 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       return;
     }
 
+    autoFrameCaptureSuppressedRef.current = false;
     setVideoFrameBackdropDataUrl(dataUrl);
     setThumbnailSettings((prev) => ({
       ...prev,
       backdropMode: 'video_frame',
     }));
     setPreviewMode('thumbnail');
-    setThumbImageSuccess('Frame limpo do vídeo capturado como fundo da thumbnail!');
+    setThumbImageSuccess('Frame limpo do vídeo aplicado em blur no fundo da thumbnail!');
   }
 
   function handleUploadCustomThumbnailImage(file: File) {
@@ -949,27 +986,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   function handleClearThumbnailBackdrop() {
     setThumbImageError('');
     setThumbImageSuccess('');
-
-    if (thumbnailSettings.backdropMode === 'ai_art' && aiThumbnailBackdropUrlRef.current) {
-      URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
-      aiThumbnailBackdropUrlRef.current = null;
-      setAiThumbnailBackdropUrl(null);
-      return;
-    }
-    if (
-      thumbnailSettings.backdropMode === 'custom_image' &&
-      customThumbnailBackdropUrlRef.current
-    ) {
-      URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
-      customThumbnailBackdropUrlRef.current = null;
-      setCustomThumbnailBackdropUrl(null);
-      setCustomThumbnailLabel('');
-      return;
-    }
-    if (thumbnailSettings.backdropMode === 'video_frame' && videoFrameBackdropDataUrl) {
-      setVideoFrameBackdropDataUrl(null);
-      return;
-    }
+    autoFrameCaptureSuppressedRef.current = true;
 
     if (aiThumbnailBackdropUrlRef.current) {
       URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
@@ -2236,6 +2253,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
               tensionLabel: activeTensionLabel,
               language,
             }}
+            defaultPostTitle={script.redditCard.hookTitle || postTitle}
             variants={thumbnailVariants}
             activeVariantId={activeThumbnailVariant.id}
             onSelectVariant={handleSelectThumbnailVariant}
