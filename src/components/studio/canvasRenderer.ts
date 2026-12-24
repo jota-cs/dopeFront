@@ -391,7 +391,7 @@ function drawAmberParticlesBackground(
   }
 }
 
-function drawProceduralBackground(
+export function drawProceduralBackground(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,

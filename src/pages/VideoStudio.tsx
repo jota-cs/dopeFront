@@ -7,9 +7,20 @@ import {
   type ChangeEvent,
 } from 'react';
 import {
+  QuickProductionBar,
+  type QuickProductionSelection,
+  type QuickProductionStepId,
+  type QuickProductionStepState,
+} from '../components/studio/QuickProductionBar';
+import {
   RedditVideoCanvas,
   type RedditVideoCanvasHandle,
 } from '../components/studio/RedditVideoCanvas';
+import {
+  ThumbnailPreviewCanvas,
+  type ThumbnailPreviewCanvasHandle,
+} from '../components/studio/ThumbnailPreviewCanvas';
+import { ThumbnailStudioPanel } from '../components/studio/ThumbnailStudioPanel';
 import {
   ACCENT_COLOR_OPTIONS,
   DURATION_OPTIONS,
@@ -20,6 +31,7 @@ import {
   removeCustomExternalBgPreset,
   SAMPLE_REDDIT_POST,
   SAMPLE_STUDIO_SCRIPT,
+  SAMPLE_THUMBNAIL_CONCEPTS,
   saveCustomExternalBgPreset,
   TENSION_OPTIONS,
 } from '../constants/backgroundPresets';
@@ -32,6 +44,9 @@ import type {
   CustomExternalBgPreset,
   DeleteProjectResponse,
   GeneratedStudioScript,
+  GeneratedThumbnailConceptsResponse,
+  GenerateThumbnailConceptsRequest,
+  GenerateThumbnailImageRequest,
   ProceduralPresetId,
   RedditCardTheme,
   RedditStoryItem,
@@ -43,6 +58,9 @@ import type {
   StudioVoiceName,
   TargetDuration,
   TensionLevel,
+  ThumbnailConceptVariant,
+  ThumbnailModelTier,
+  ThumbnailVisualSettings,
   VisualReadingMode,
 } from '../types/studio.types';
 import {
@@ -58,15 +76,71 @@ interface VideoStudioProps {
   onIncomingPostConsumed?: () => void;
 }
 
-type StudioLeftTab = 'script' | 'narration' | 'visual' | 'drafts';
+type StudioLeftTab = 'script' | 'narration' | 'visual' | 'thumbnail' | 'drafts';
+type StudioPreviewMode = 'video' | 'thumbnail';
 type NarrationSourceMode = 'ai_tts' | 'user_mic';
+
+const INITIAL_QUICK_STEPS: QuickProductionStepState[] = [
+  { id: 'script', label: 'Roteiro IA', status: 'idle' },
+  { id: 'concepts', label: '3 Conceitos Thumb', status: 'idle' },
+  { id: 'tts', label: 'Voz Gemini TTS', status: 'idle' },
+  { id: 'backdrop', label: 'Arte IA Thumb', status: 'idle' },
+];
 
 function createSegmentId(): string {
   return `seg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function normalizeHex6(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return '#FF4500';
+}
+
+function sanitizeThumbnailVariants(
+  variants: ThumbnailConceptVariant[],
+): ThumbnailConceptVariant[] {
+  return variants.slice(0, 3).map((variant, idx) => {
+    const headline = variant.headline.trim().slice(0, 80) || 'HISTÓRIA VIRAL';
+    const rawHighlight = variant.highlightWord.trim().slice(0, 40);
+    const rawBadge = variant.badgeText.trim().slice(0, 36);
+    const rawSubtext = variant.subtext.trim().slice(0, 120);
+    const rawPrompt = variant.imagePrompt.trim().slice(0, 1200);
+    return {
+      ...variant,
+      id: (variant.id || `thumb-${idx + 1}`).slice(0, 40),
+      angleLabel: (variant.angleLabel || 'Variação').slice(0, 60),
+      headline,
+      highlightWord: rawHighlight || headline.split(/\s+/)[0]?.slice(0, 40) || 'VIRAL',
+      badgeText: rawBadge || 'HISTÓRIA',
+      subtext: rawSubtext || 'Confira o desfecho completo no vídeo.',
+      imagePrompt:
+        rawPrompt.length >= 10
+          ? rawPrompt
+          : 'Dramatic dark cinematic atmosphere, moody rim lighting, high contrast, no text, no letters, no watermarks.',
+      recommendedAccentHex: normalizeHex6(variant.recommendedAccentHex),
+    };
+  });
+}
+
+function buildSegmentsSummary(segments: StudioScriptSegment[]): string {
+  const joined = segments
+    .map((seg) => `${PHASE_LABELS[seg.phase]}: ${seg.displayText.trim()}`)
+    .filter(Boolean)
+    .join(' | ')
+    .slice(0, 3000);
+  return joined || 'História viral do Reddit com gancho forte e reviravolta final.';
+}
+
 export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudioProps) {
   const [leftTab, setLeftTab] = useState<StudioLeftTab>('script');
+  const [previewMode, setPreviewMode] = useState<StudioPreviewMode>('video');
 
   // Estado da história / post de origem
   const [postSubreddit, setPostSubreddit] = useState<string>(SAMPLE_REDDIT_POST.subreddit);
@@ -135,8 +209,50 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const canvasHandleRef = useRef<RedditVideoCanvasHandle | null>(null);
+  const thumbnailCanvasHandleRef = useRef<ThumbnailPreviewCanvasHandle | null>(null);
   const playRafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
+
+  // Thumbnails Dinâmicas
+  const [thumbnailVariants, setThumbnailVariants] = useState<ThumbnailConceptVariant[]>(
+    SAMPLE_THUMBNAIL_CONCEPTS,
+  );
+  const [activeThumbnailVariantId, setActiveThumbnailVariantId] = useState<string>(
+    SAMPLE_THUMBNAIL_CONCEPTS[0].id,
+  );
+  const [thumbnailSettings, setThumbnailSettings] = useState<ThumbnailVisualSettings>({
+    aspectRatio: '9:16',
+    backdropMode: 'ai_art',
+    dimOverlay: 0.42,
+    cardTiltDeg: -2,
+    showRedditCard: true,
+    showTensionGlow: true,
+    accentColor: SAMPLE_THUMBNAIL_CONCEPTS[0].recommendedAccentHex,
+    cardTheme: 'dark',
+  });
+  const [thumbnailModelTier, setThumbnailModelTier] = useState<ThumbnailModelTier>('balanced');
+  const [generatingThumbConcepts, setGeneratingThumbConcepts] = useState(false);
+  const [generatingThumbImage, setGeneratingThumbImage] = useState(false);
+  const [thumbConceptsError, setThumbConceptsError] = useState('');
+  const [thumbConceptsSuccess, setThumbConceptsSuccess] = useState('');
+  const [thumbImageError, setThumbImageError] = useState('');
+  const [thumbImageSuccess, setThumbImageSuccess] = useState('');
+  const [aiThumbnailBackdropUrl, setAiThumbnailBackdropUrl] = useState<string | null>(null);
+  const [videoFrameBackdropDataUrl, setVideoFrameBackdropDataUrl] = useState<string | null>(null);
+  const [customThumbnailBackdropUrl, setCustomThumbnailBackdropUrl] = useState<string | null>(null);
+  const [customThumbnailLabel, setCustomThumbnailLabel] = useState<string>('');
+  const aiThumbnailBackdropUrlRef = useRef<string | null>(null);
+  const customThumbnailBackdropUrlRef = useRef<string | null>(null);
+
+  // Produção Rápida (1 Clique)
+  const [quickSelection, setQuickSelection] = useState<QuickProductionSelection>({
+    script: true,
+    concepts: true,
+    tts: true,
+    backdrop: true,
+  });
+  const [quickSteps, setQuickSteps] = useState<QuickProductionStepState[]>(INITIAL_QUICK_STEPS);
+  const [quickRunning, setQuickRunning] = useState(false);
 
   // Exportador Canvas
   const exporter = useCanvasVideoExporter();
@@ -176,6 +292,79 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     [timedSegments, currentTimeSec],
   );
 
+  const activeThumbnailVariant = useMemo<ThumbnailConceptVariant>(
+    () =>
+      thumbnailVariants.find((item) => item.id === activeThumbnailVariantId) ??
+      thumbnailVariants[0] ??
+      SAMPLE_THUMBNAIL_CONCEPTS[0],
+    [activeThumbnailVariantId, thumbnailVariants],
+  );
+
+  const activeThumbnailBackdrop = useMemo<{ src: string | null; label: string }>(() => {
+    if (thumbnailSettings.backdropMode === 'video_frame' && videoFrameBackdropDataUrl) {
+      return { src: videoFrameBackdropDataUrl, label: 'Frame limpo do vídeo' };
+    }
+    if (thumbnailSettings.backdropMode === 'custom_image' && customThumbnailBackdropUrl) {
+      return {
+        src: customThumbnailBackdropUrl,
+        label: customThumbnailLabel || 'Imagem local enviada',
+      };
+    }
+    if (thumbnailSettings.backdropMode === 'ai_art' && aiThumbnailBackdropUrl) {
+      return { src: aiThumbnailBackdropUrl, label: 'Arte IA gerada' };
+    }
+    if (aiThumbnailBackdropUrl) {
+      return { src: aiThumbnailBackdropUrl, label: 'Arte IA gerada' };
+    }
+    if (videoFrameBackdropDataUrl) {
+      return { src: videoFrameBackdropDataUrl, label: 'Frame limpo do vídeo' };
+    }
+    if (customThumbnailBackdropUrl) {
+      return {
+        src: customThumbnailBackdropUrl,
+        label: customThumbnailLabel || 'Imagem local enviada',
+      };
+    }
+    return { src: null, label: '' };
+  }, [
+    aiThumbnailBackdropUrl,
+    customThumbnailBackdropUrl,
+    customThumbnailLabel,
+    thumbnailSettings.backdropMode,
+    videoFrameBackdropDataUrl,
+  ]);
+
+  const activeTensionLabel = useMemo(
+    () => TENSION_OPTIONS.find((opt) => opt.id === tensionLevel)?.label ?? tensionLevel,
+    [tensionLevel],
+  );
+
+  const thumbnailRedditMeta = useMemo(
+    () => ({
+      subreddit: script.redditCard.subreddit || postSubreddit || 'r/stories',
+      author: script.redditCard.author || postAuthor || 'u/anonimo',
+      upsLabel: script.redditCard.upsLabel || formatCompactCount(postUps),
+      commentsLabel: script.redditCard.commentsLabel || formatCompactCount(postComments),
+    }),
+    [
+      postAuthor,
+      postComments,
+      postSubreddit,
+      postUps,
+      script.redditCard.author,
+      script.redditCard.commentsLabel,
+      script.redditCard.subreddit,
+      script.redditCard.upsLabel,
+    ],
+  );
+
+  // Sincroniza aspectRatio da thumbnail sempre que o formato do vídeo mudar
+  useEffect(() => {
+    setThumbnailSettings((prev) =>
+      prev.aspectRatio === aspectRatio ? prev : { ...prev, aspectRatio },
+    );
+  }, [aspectRatio]);
+
   // Cleanup de ObjectURLs ao desmontar
   useEffect(() => {
     return () => {
@@ -186,6 +375,14 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       if (localVideoObjectUrlRef.current) {
         URL.revokeObjectURL(localVideoObjectUrlRef.current);
         localVideoObjectUrlRef.current = null;
+      }
+      if (aiThumbnailBackdropUrlRef.current) {
+        URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
+        aiThumbnailBackdropUrlRef.current = null;
+      }
+      if (customThumbnailBackdropUrlRef.current) {
+        URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
+        customThumbnailBackdropUrlRef.current = null;
       }
     };
   }, []);
@@ -206,6 +403,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     );
     setScriptError('');
     setLeftTab('script');
+    setPreviewMode('video');
     onIncomingPostConsumed?.();
   }, [incomingPost, onIncomingPostConsumed]);
 
@@ -302,6 +500,15 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     }
   }, [activeAudioUrl, totalDurationSec]);
 
+  function handleSwitchLeftTab(tab: StudioLeftTab) {
+    setLeftTab(tab);
+    if (tab === 'thumbnail') {
+      setPreviewMode('thumbnail');
+    } else if (previewMode === 'thumbnail') {
+      setPreviewMode('video');
+    }
+  }
+
   function handleLoadSampleStory() {
     setPostSubreddit(SAMPLE_REDDIT_POST.subreddit);
     setPostAuthor(SAMPLE_REDDIT_POST.author);
@@ -311,6 +518,12 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     setPostComments(SAMPLE_REDDIT_POST.num_comments);
     setPostTopComments(SAMPLE_REDDIT_POST.top_comments);
     setScript(SAMPLE_STUDIO_SCRIPT);
+    setThumbnailVariants(SAMPLE_THUMBNAIL_CONCEPTS);
+    setActiveThumbnailVariantId(SAMPLE_THUMBNAIL_CONCEPTS[0].id);
+    setThumbnailSettings((prev) => ({
+      ...prev,
+      accentColor: SAMPLE_THUMBNAIL_CONCEPTS[0].recommendedAccentHex,
+    }));
     setVoiceName(SAMPLE_STUDIO_SCRIPT.suggestedVoice);
     setActiveProjectId(undefined);
     setCurrentTimeSec(0);
@@ -319,51 +532,71 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     setScriptSuccess('História e roteiro de exemplo carregados! Aperte Play para testar.');
   }
 
-  async function handleGenerateScript() {
+  const requestGeneratedScript = useCallback(async (): Promise<GeneratedStudioScript> => {
     if (!postTitle.trim()) {
-      setScriptError('Informe ao menos o título da história antes de gerar o roteiro.');
-      return;
+      throw new Error('Informe ao menos o título da história antes de gerar o roteiro.');
     }
 
+    const sanitizedComments = postTopComments
+      ?.filter((c) => c.author.trim().length > 0 && c.body.trim().length > 0)
+      .slice(0, 5)
+      .map((c) => ({
+        author: c.author.trim().slice(0, 120),
+        body: c.body.trim().slice(0, 800),
+        ups: Math.max(0, Math.floor(c.ups || 0)),
+      }));
+
+    const generated = await api.post<GeneratedStudioScript>('/studio/generate-script', {
+      post: {
+        subreddit: (postSubreddit.trim() || 'r/stories').slice(0, 100),
+        title: postTitle.trim().slice(0, 400),
+        author: (postAuthor.trim() || 'u/anonimo').slice(0, 120),
+        ups: Math.max(0, Math.floor(postUps || 0)),
+        num_comments: Math.max(0, Math.floor(postComments || 0)),
+        selftext: postSelftext.trim() ? postSelftext.trim().slice(0, 12000) : undefined,
+        top_comments: sanitizedComments && sanitizedComments.length > 0 ? sanitizedComments : undefined,
+      },
+      options: {
+        aspectRatio,
+        targetDuration,
+        tensionLevel,
+        language,
+      },
+    });
+
+    setScript((prev) => ({
+      ...generated,
+      thumbnailConcepts: prev.thumbnailConcepts ?? thumbnailVariants,
+    }));
+    setVoiceName(generated.suggestedVoice);
+    setCurrentTimeSec(0);
+    setIsPlaying(false);
+    setScriptSuccess(
+      `Roteiro gerado (${generated.segments.length} segmentos) com voz sugerida: ${generated.suggestedVoice}.`,
+    );
+    return generated;
+  }, [
+    aspectRatio,
+    language,
+    postAuthor,
+    postComments,
+    postSelftext,
+    postSubreddit,
+    postTitle,
+    postTopComments,
+    postUps,
+    targetDuration,
+    tensionLevel,
+    thumbnailVariants,
+  ]);
+
+  async function handleGenerateScript() {
     setGeneratingScript(true);
     setScriptError('');
     setScriptSuccess('');
 
     try {
-      const sanitizedComments = postTopComments
-        ?.filter((c) => c.author.trim().length > 0 && c.body.trim().length > 0)
-        .slice(0, 5)
-        .map((c) => ({
-          author: c.author.trim().slice(0, 120),
-          body: c.body.trim().slice(0, 800),
-          ups: Math.max(0, Math.floor(c.ups || 0)),
-        }));
-
-      const generated = await api.post<GeneratedStudioScript>('/studio/generate-script', {
-        post: {
-          subreddit: (postSubreddit.trim() || 'r/stories').slice(0, 100),
-          title: postTitle.trim().slice(0, 400),
-          author: (postAuthor.trim() || 'u/anonimo').slice(0, 120),
-          ups: Math.max(0, Math.floor(postUps || 0)),
-          num_comments: Math.max(0, Math.floor(postComments || 0)),
-          selftext: postSelftext.trim() ? postSelftext.trim().slice(0, 12000) : undefined,
-          top_comments: sanitizedComments && sanitizedComments.length > 0 ? sanitizedComments : undefined,
-        },
-        options: {
-          aspectRatio,
-          targetDuration,
-          tensionLevel,
-          language,
-        },
-      });
-
-      setScript(generated);
-      setVoiceName(generated.suggestedVoice);
-      setCurrentTimeSec(0);
-      setIsPlaying(false);
-      setScriptSuccess(
-        `Roteiro gerado (${generated.segments.length} segmentos) com voz sugerida: ${generated.suggestedVoice}.`,
-      );
+      await requestGeneratedScript();
     } catch (err: unknown) {
       setScriptError(
         err instanceof Error ? err.message : 'Não foi possível gerar o roteiro via IA.',
@@ -422,33 +655,27 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     });
   }
 
-  async function handleGenerateTts() {
-    const fullTranscript = script.segments
-      .map((s) => s.ttsTranscript.trim() || s.displayText.trim())
-      .filter(Boolean)
-      .join(' ');
+  const requestGeneratedTts = useCallback(
+    async (targetScript: GeneratedStudioScript, targetVoice: StudioVoiceName): Promise<void> => {
+      const fullTranscript = targetScript.segments
+        .map((s) => s.ttsTranscript.trim() || s.displayText.trim())
+        .filter(Boolean)
+        .join(' ');
 
-    if (!fullTranscript) {
-      setTtsError('O roteiro está vazio. Adicione texto antes de gerar a voz.');
-      return;
-    }
+      if (!fullTranscript) {
+        throw new Error('O roteiro está vazio. Adicione texto antes de gerar a voz.');
+      }
 
-    if (fullTranscript.length > 6000) {
-      setTtsError(
-        `O roteiro tem ${fullTranscript.length} caracteres (máximo permitido: 6000). Encurte alguns blocos antes de gerar a voz.`,
-      );
-      return;
-    }
+      if (fullTranscript.length > 6000) {
+        throw new Error(
+          `O roteiro tem ${fullTranscript.length} caracteres (máximo permitido: 6000). Encurte alguns blocos antes de gerar a voz.`,
+        );
+      }
 
-    setGeneratingTts(true);
-    setTtsError('');
-    setTtsSuccess('');
-
-    try {
       const blob = await api.postBlob('/studio/tts', {
         transcript: fullTranscript,
-        voice: voiceName,
-        style: script.ttsStyleInstruction.trim().slice(0, 300) || undefined,
+        voice: targetVoice,
+        style: targetScript.ttsStyleInstruction.trim().slice(0, 300) || undefined,
         modelTier,
       });
 
@@ -462,13 +689,422 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       setNarrationMode('ai_tts');
       setCurrentTimeSec(0);
       setIsPlaying(false);
-      setTtsSuccess(`Narração gerada com sucesso (${voiceName} • ${modelTier}).`);
+      setTtsSuccess(`Narração gerada com sucesso (${targetVoice} • ${modelTier}).`);
+    },
+    [modelTier],
+  );
+
+  async function handleGenerateTts() {
+    setGeneratingTts(true);
+    setTtsError('');
+    setTtsSuccess('');
+
+    try {
+      await requestGeneratedTts(script, voiceName);
     } catch (err: unknown) {
       setTtsError(
         err instanceof Error ? err.message : 'Erro ao gerar áudio TTS com o Gemini.',
       );
     } finally {
       setGeneratingTts(false);
+    }
+  }
+
+  const requestThumbnailConcepts = useCallback(
+    async (sourceScript: GeneratedStudioScript): Promise<ThumbnailConceptVariant[]> => {
+      const titleValue = (
+        sourceScript.title.trim() ||
+        postTitle.trim() ||
+        'História Viral do Reddit'
+      ).slice(0, 200);
+      const subredditValue = (
+        sourceScript.redditCard.subreddit.trim() ||
+        postSubreddit.trim() ||
+        'r/stories'
+      ).slice(0, 100);
+      const authorValue = (
+        sourceScript.redditCard.author.trim() ||
+        postAuthor.trim() ||
+        'u/anonimo'
+      ).slice(0, 120);
+      const hookTitleValue = (
+        sourceScript.redditCard.hookTitle.trim() ||
+        postTitle.trim() ||
+        titleValue
+      ).slice(0, 400);
+
+      const payload: GenerateThumbnailConceptsRequest = {
+        context: {
+          title: titleValue,
+          subreddit: subredditValue,
+          author: authorValue,
+          upsLabel: (sourceScript.redditCard.upsLabel || formatCompactCount(postUps)).slice(0, 40),
+          commentsLabel: (
+            sourceScript.redditCard.commentsLabel || formatCompactCount(postComments)
+          ).slice(0, 40),
+          hookTitle: hookTitleValue,
+          archetype: sourceScript.archetype,
+          tensionLevel,
+          aspectRatio: thumbnailSettings.aspectRatio,
+          language,
+          accentColor: thumbnailSettings.accentColor.slice(0, 20),
+          cardTheme: thumbnailSettings.cardTheme,
+          segmentsSummary: buildSegmentsSummary(sourceScript.segments),
+        },
+      };
+
+      const response = await api.post<GeneratedThumbnailConceptsResponse>(
+        '/studio/generate-thumbnail-concepts',
+        payload,
+      );
+
+      if (!Array.isArray(response.variants) || response.variants.length === 0) {
+        throw new Error('A IA não retornou variações válidas de thumbnail.');
+      }
+
+      const sanitized = sanitizeThumbnailVariants(response.variants);
+      setThumbnailVariants(sanitized);
+      setActiveThumbnailVariantId(sanitized[0].id);
+      setThumbnailSettings((prev) => ({
+        ...prev,
+        accentColor: sanitized[0].recommendedAccentHex,
+      }));
+      setScript((prev) => ({
+        ...prev,
+        thumbnailConcepts: sanitized,
+      }));
+      setThumbConceptsSuccess(
+        `${sanitized.length} variações dinâmicas (A/B/C) geradas com sucesso!`,
+      );
+      return sanitized;
+    },
+    [
+      language,
+      postAuthor,
+      postComments,
+      postSubreddit,
+      postTitle,
+      postUps,
+      tensionLevel,
+      thumbnailSettings.accentColor,
+      thumbnailSettings.aspectRatio,
+      thumbnailSettings.cardTheme,
+    ],
+  );
+
+  async function handleGenerateThumbnailConcepts() {
+    setGeneratingThumbConcepts(true);
+    setThumbConceptsError('');
+    setThumbConceptsSuccess('');
+
+    try {
+      await requestThumbnailConcepts(script);
+    } catch (err: unknown) {
+      setThumbConceptsError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar os conceitos de thumbnail.',
+      );
+    } finally {
+      setGeneratingThumbConcepts(false);
+    }
+  }
+
+  const requestThumbnailAiImage = useCallback(
+    async (
+      promptText: string,
+      targetRatio: AspectRatio,
+      tier: ThumbnailModelTier,
+    ): Promise<void> => {
+      const sanitizedPrompt = promptText.trim().slice(0, 1200);
+      if (sanitizedPrompt.length < 10) {
+        throw new Error(
+          'O prompt visual deve ter pelo menos 10 caracteres antes de gerar a arte IA.',
+        );
+      }
+
+      const payload: GenerateThumbnailImageRequest = {
+        prompt: sanitizedPrompt,
+        aspectRatio: targetRatio,
+        modelTier: tier,
+      };
+
+      const blob = await api.postBlob('/studio/generate-thumbnail-image', payload);
+      if (aiThumbnailBackdropUrlRef.current) {
+        URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      aiThumbnailBackdropUrlRef.current = objectUrl;
+      setAiThumbnailBackdropUrl(objectUrl);
+      setThumbnailSettings((prev) => ({
+        ...prev,
+        backdropMode: 'ai_art',
+      }));
+      setThumbImageSuccess(
+        `Arte de fundo IA gerada (${tier === 'balanced' ? 'Balanced' : 'Fast'} • ${targetRatio}).`,
+      );
+    },
+    [],
+  );
+
+  async function handleGenerateThumbnailImage() {
+    setGeneratingThumbImage(true);
+    setThumbImageError('');
+    setThumbImageSuccess('');
+
+    try {
+      await requestThumbnailAiImage(
+        activeThumbnailVariant.imagePrompt,
+        thumbnailSettings.aspectRatio,
+        thumbnailModelTier,
+      );
+    } catch (err: unknown) {
+      setThumbImageError(
+        err instanceof Error ? err.message : 'Erro ao gerar arte de fundo IA.',
+      );
+    } finally {
+      setGeneratingThumbImage(false);
+    }
+  }
+
+  function handleSelectThumbnailVariant(variantId: string) {
+    setActiveThumbnailVariantId(variantId);
+    const chosen = thumbnailVariants.find((v) => v.id === variantId);
+    if (chosen) {
+      setThumbnailSettings((prev) => ({
+        ...prev,
+        accentColor: chosen.recommendedAccentHex,
+      }));
+    }
+  }
+
+  function handleUpdateThumbnailVariant(
+    variantId: string,
+    patch: Partial<
+      Pick<
+        ThumbnailConceptVariant,
+        'headline' | 'highlightWord' | 'badgeText' | 'subtext' | 'layoutPreset' | 'imagePrompt'
+      >
+    >,
+  ) {
+    setThumbnailVariants((prev) => {
+      const updated = prev.map((item) =>
+        item.id === variantId ? { ...item, ...patch } : item,
+      );
+      setScript((prevScript) => ({
+        ...prevScript,
+        thumbnailConcepts: updated,
+      }));
+      return updated;
+    });
+  }
+
+  function handleUpdateThumbnailSettings(patch: Partial<ThumbnailVisualSettings>) {
+    setThumbnailSettings((prev) => ({ ...prev, ...patch }));
+  }
+
+  function handleCaptureVideoFrameForThumbnail() {
+    setThumbImageError('');
+    setThumbImageSuccess('');
+
+    const handle = canvasHandleRef.current;
+    if (!handle) {
+      setThumbImageError('O canvas de vídeo ainda não está pronto para captura.');
+      return;
+    }
+
+    const dataUrl = handle.captureBackgroundFrameDataUrl(thumbnailSettings.aspectRatio);
+    if (!dataUrl) {
+      setThumbImageError('Não foi possível capturar o frame atual do background.');
+      return;
+    }
+
+    setVideoFrameBackdropDataUrl(dataUrl);
+    setThumbnailSettings((prev) => ({
+      ...prev,
+      backdropMode: 'video_frame',
+    }));
+    setPreviewMode('thumbnail');
+    setThumbImageSuccess('Frame limpo do vídeo capturado como fundo da thumbnail!');
+  }
+
+  function handleUploadCustomThumbnailImage(file: File) {
+    setThumbImageError('');
+    setThumbImageSuccess('');
+
+    if (customThumbnailBackdropUrlRef.current) {
+      URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    customThumbnailBackdropUrlRef.current = objectUrl;
+    setCustomThumbnailBackdropUrl(objectUrl);
+    setCustomThumbnailLabel(file.name);
+    setThumbnailSettings((prev) => ({
+      ...prev,
+      backdropMode: 'custom_image',
+    }));
+    setThumbImageSuccess(`Imagem local "${file.name}" aplicada como fundo.`);
+  }
+
+  function handleClearThumbnailBackdrop() {
+    setThumbImageError('');
+    setThumbImageSuccess('');
+
+    if (thumbnailSettings.backdropMode === 'ai_art' && aiThumbnailBackdropUrlRef.current) {
+      URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
+      aiThumbnailBackdropUrlRef.current = null;
+      setAiThumbnailBackdropUrl(null);
+      return;
+    }
+    if (
+      thumbnailSettings.backdropMode === 'custom_image' &&
+      customThumbnailBackdropUrlRef.current
+    ) {
+      URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
+      customThumbnailBackdropUrlRef.current = null;
+      setCustomThumbnailBackdropUrl(null);
+      setCustomThumbnailLabel('');
+      return;
+    }
+    if (thumbnailSettings.backdropMode === 'video_frame' && videoFrameBackdropDataUrl) {
+      setVideoFrameBackdropDataUrl(null);
+      return;
+    }
+
+    if (aiThumbnailBackdropUrlRef.current) {
+      URL.revokeObjectURL(aiThumbnailBackdropUrlRef.current);
+      aiThumbnailBackdropUrlRef.current = null;
+    }
+    if (customThumbnailBackdropUrlRef.current) {
+      URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
+      customThumbnailBackdropUrlRef.current = null;
+    }
+    setAiThumbnailBackdropUrl(null);
+    setCustomThumbnailBackdropUrl(null);
+    setCustomThumbnailLabel('');
+    setVideoFrameBackdropDataUrl(null);
+  }
+
+  function handleDownloadThumbnail(format: 'png' | 'jpeg') {
+    setThumbImageError('');
+    const baseName = `${script.redditCard.subreddit || 'reddit'}-${activeThumbnailVariant.angle}`;
+    thumbnailCanvasHandleRef.current?.downloadThumbnail(format, baseName);
+  }
+
+  function handleToggleQuickStep(stepId: QuickProductionStepId) {
+    setQuickSelection((prev) => ({
+      ...prev,
+      [stepId]: !prev[stepId],
+    }));
+  }
+
+  async function handleRunQuickProduction() {
+    if (quickRunning) return;
+
+    setQuickRunning(true);
+    setScriptError('');
+    setTtsError('');
+    setThumbConceptsError('');
+    setThumbImageError('');
+
+    const updateStep = (
+      id: QuickProductionStepId,
+      status: QuickProductionStepState['status'],
+      errorMessage?: string,
+    ) => {
+      setQuickSteps((prev) =>
+        prev.map((step) => (step.id === id ? { ...step, status, errorMessage } : step)),
+      );
+    };
+
+    setQuickSteps(
+      INITIAL_QUICK_STEPS.map((step) => ({
+        ...step,
+        status: 'idle',
+        errorMessage: undefined,
+      })),
+    );
+
+    let workingScript: GeneratedStudioScript = script;
+    let workingVoice: StudioVoiceName = voiceName;
+    let workingVariant: ThumbnailConceptVariant = activeThumbnailVariant;
+
+    try {
+      // 1. Roteiro IA
+      if (quickSelection.script) {
+        updateStep('script', 'running');
+        setGeneratingScript(true);
+        try {
+          const generated = await requestGeneratedScript();
+          workingScript = generated;
+          workingVoice = generated.suggestedVoice;
+          updateStep('script', 'done');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Falha ao gerar roteiro.';
+          setScriptError(msg);
+          updateStep('script', 'error', msg);
+        } finally {
+          setGeneratingScript(false);
+        }
+      }
+
+      // 2. 3 Conceitos de Thumbnail
+      if (quickSelection.concepts) {
+        updateStep('concepts', 'running');
+        setGeneratingThumbConcepts(true);
+        try {
+          const variants = await requestThumbnailConcepts(workingScript);
+          if (variants[0]) {
+            workingVariant = variants[0];
+          }
+          updateStep('concepts', 'done');
+        } catch (err: unknown) {
+          const msg =
+            err instanceof Error ? err.message : 'Falha ao gerar conceitos de thumbnail.';
+          setThumbConceptsError(msg);
+          updateStep('concepts', 'error', msg);
+        } finally {
+          setGeneratingThumbConcepts(false);
+        }
+      }
+
+      // 3. Voz Gemini TTS
+      if (quickSelection.tts) {
+        updateStep('tts', 'running');
+        setGeneratingTts(true);
+        try {
+          await requestGeneratedTts(workingScript, workingVoice);
+          updateStep('tts', 'done');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Falha ao gerar voz TTS.';
+          setTtsError(msg);
+          updateStep('tts', 'error', msg);
+        } finally {
+          setGeneratingTts(false);
+        }
+      }
+
+      // 4. Arte de Fundo IA
+      if (quickSelection.backdrop) {
+        updateStep('backdrop', 'running');
+        setGeneratingThumbImage(true);
+        try {
+          await requestThumbnailAiImage(
+            workingVariant.imagePrompt,
+            thumbnailSettings.aspectRatio,
+            thumbnailModelTier,
+          );
+          updateStep('backdrop', 'done');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Falha ao gerar arte de fundo IA.';
+          setThumbImageError(msg);
+          updateStep('backdrop', 'error', msg);
+        } finally {
+          setGeneratingThumbImage(false);
+        }
+      }
+    } finally {
+      setQuickRunning(false);
     }
   }
 
@@ -574,12 +1210,21 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       redditCard: {
         ...script.redditCard,
         subreddit: (script.redditCard.subreddit || postSubreddit || 'r/stories').slice(0, 100),
+        author: (script.redditCard.author.trim() || postAuthor.trim() || 'u/anonimo').slice(0, 120),
+        upsLabel: (script.redditCard.upsLabel.trim() || '0').slice(0, 30),
+        commentsLabel: (script.redditCard.commentsLabel.trim() || '0').slice(0, 30),
+        hookTitle: (
+          script.redditCard.hookTitle.trim() ||
+          postTitle.trim() ||
+          'História viral do Reddit'
+        ).slice(0, 300),
       },
       segments: script.segments.slice(0, 12).map((seg) => ({
         ...seg,
         displayText: seg.displayText.slice(0, 2500),
         ttsTranscript: seg.ttsTranscript.slice(0, 3000),
       })),
+      thumbnailConcepts: sanitizeThumbnailVariants(thumbnailVariants),
     };
 
     const payload: SaveVideoProjectRequest = {
@@ -609,8 +1254,24 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   }
 
   function handleOpenDraft(project: SavedVideoProject) {
+    const restoredConcepts =
+      Array.isArray(project.scriptData.thumbnailConcepts) &&
+      project.scriptData.thumbnailConcepts.length > 0
+        ? sanitizeThumbnailVariants(project.scriptData.thumbnailConcepts)
+        : SAMPLE_THUMBNAIL_CONCEPTS;
+
     setActiveProjectId(project.id);
-    setScript(project.scriptData);
+    setScript({
+      ...project.scriptData,
+      thumbnailConcepts: restoredConcepts,
+    });
+    setThumbnailVariants(restoredConcepts);
+    setActiveThumbnailVariantId(restoredConcepts[0].id);
+    setThumbnailSettings((prev) => ({
+      ...prev,
+      aspectRatio: project.aspectRatio,
+      accentColor: restoredConcepts[0].recommendedAccentHex,
+    }));
     setAspectRatio(project.aspectRatio);
     setVisualMode(project.visualMode);
     setVoiceName(project.voiceName);
@@ -623,6 +1284,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     setIsPlaying(false);
     setDraftsNotice(`Rascunho "${project.title}" aberto no editor.`);
     setLeftTab('script');
+    setPreviewMode('video');
   }
 
   async function handleDeleteDraft(id: string) {
@@ -668,33 +1330,51 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const progressPercent = Math.max(0, Math.min(100, snapshot.progress * 100));
 
   return (
-    <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.22fr)_minmax(340px,0.86fr)]">
-      {/* COLUNA ESQUERDA: Configuração em 4 abas */}
-      <section className="space-y-4">
-        {/* Barra de Abas do Studio */}
-        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:grid-cols-4">
-          {(
-            [
-              { id: 'script', label: '1. Roteiro & Tensão' },
-              { id: 'narration', label: '2. Narração' },
-              { id: 'visual', label: '3. Background & Visual' },
-              { id: 'drafts', label: '4. Rascunhos' },
-            ] as Array<{ id: StudioLeftTab; label: string }>
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setLeftTab(tab.id)}
-              className={`cursor-pointer rounded-xl px-3 py-2.5 text-xs font-bold transition sm:text-sm ${
-                leftTab === tab.id
-                  ? 'bg-orange-600 text-white shadow-lg shadow-orange-950/50'
-                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+    <div className="space-y-5">
+      {/* Barra de Produção Rápida (1 Clique) */}
+      <QuickProductionBar
+        selection={quickSelection}
+        onToggleStep={handleToggleQuickStep}
+        steps={quickSteps}
+        isRunning={quickRunning}
+        onRun={() => void handleRunQuickProduction()}
+        activeSummary={{
+          subreddit: postSubreddit || script.redditCard.subreddit,
+          aspectRatio,
+          tensionLabel: activeTensionLabel,
+          language,
+          tensionLevel,
+        }}
+      />
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.22fr)_minmax(340px,0.86fr)]">
+        {/* COLUNA ESQUERDA: Configuração em 5 abas */}
+        <section className="space-y-4">
+          {/* Barra de Abas do Studio */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:grid-cols-5">
+            {(
+              [
+                { id: 'script', label: '1. Roteiro' },
+                { id: 'narration', label: '2. Narração' },
+                { id: 'visual', label: '3. Visual' },
+                { id: 'thumbnail', label: '4. Thumbnail' },
+                { id: 'drafts', label: '5. Rascunhos' },
+              ] as Array<{ id: StudioLeftTab; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSwitchLeftTab(tab.id)}
+                className={`cursor-pointer rounded-xl px-2.5 py-2.5 text-xs font-bold transition sm:text-sm ${
+                  leftTab === tab.id
+                    ? 'bg-orange-600 text-white shadow-lg shadow-orange-950/50'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
         {/* ABA 1: ROTEIRO & TENSÃO */}
         {leftTab === 'script' && (
@@ -1547,7 +2227,41 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
           </div>
         )}
 
-        {/* ABA 4: RASCUNHOS */}
+        {/* ABA 4: THUMBNAIL */}
+        {leftTab === 'thumbnail' && (
+          <ThumbnailStudioPanel
+            inheritedFilters={{
+              subreddit: script.redditCard.subreddit || postSubreddit,
+              archetype: script.archetype,
+              tensionLabel: activeTensionLabel,
+              language,
+            }}
+            variants={thumbnailVariants}
+            activeVariantId={activeThumbnailVariant.id}
+            onSelectVariant={handleSelectThumbnailVariant}
+            onUpdateVariant={handleUpdateThumbnailVariant}
+            settings={thumbnailSettings}
+            onUpdateSettings={handleUpdateThumbnailSettings}
+            modelTier={thumbnailModelTier}
+            onChangeModelTier={setThumbnailModelTier}
+            generatingConcepts={generatingThumbConcepts}
+            generatingImage={generatingThumbImage}
+            conceptsError={thumbConceptsError}
+            conceptsSuccess={thumbConceptsSuccess}
+            imageError={thumbImageError}
+            imageSuccess={thumbImageSuccess}
+            hasActiveBackdrop={Boolean(activeThumbnailBackdrop.src)}
+            activeBackdropLabel={activeThumbnailBackdrop.label}
+            onGenerateConcepts={() => void handleGenerateThumbnailConcepts()}
+            onGenerateAiImage={() => void handleGenerateThumbnailImage()}
+            onCaptureVideoFrame={handleCaptureVideoFrameForThumbnail}
+            onUploadCustomImage={handleUploadCustomThumbnailImage}
+            onClearBackdrop={handleClearThumbnailBackdrop}
+            onDownload={handleDownloadThumbnail}
+          />
+        )}
+
+        {/* ABA 5: RASCUNHOS */}
         {leftTab === 'drafts' && (
           <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl shadow-black/25">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1653,32 +2367,102 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       {/* COLUNA DIREITA: Preview Live Sticky & Exportação */}
       <aside className="xl:sticky xl:top-6 xl:self-start">
         <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-4 shadow-2xl shadow-black/40">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-bold text-white">Preview Live &amp; Render</h2>
+              <h2 className="text-sm font-bold text-white">
+                {previewMode === 'video' ? 'Preview Live & Render' : 'Preview da Thumbnail'}
+              </h2>
               <p className="text-[11px] text-slate-400">
-                {aspectRatio === '9:16' ? '1080×1920 (Shorts/TikTok)' : '1920×1080 (YouTube)'} •{' '}
-                {activePhaseLabel}
+                {previewMode === 'video'
+                  ? `${aspectRatio === '9:16' ? '1080×1920 (Shorts/TikTok)' : '1920×1080 (YouTube)'} • ${activePhaseLabel}`
+                  : `${thumbnailSettings.aspectRatio === '9:16' ? '1080×1920' : '1280×720'} • ${activeThumbnailVariant.angleLabel}`}
               </p>
             </div>
-            <span className="rounded-full bg-slate-800 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-400">
-              {formatClock(currentTimeSec)} / {formatClock(totalDurationSec)}
-            </span>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('video')}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                    previewMode === 'video'
+                      ? 'bg-orange-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Vídeo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('thumbnail')}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                    previewMode === 'thumbnail'
+                      ? 'bg-cyan-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Thumbnail
+                </button>
+              </div>
+              {previewMode === 'video' && (
+                <span className="rounded-full bg-slate-800 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-400">
+                  {formatClock(currentTimeSec)} / {formatClock(totalDurationSec)}
+                </span>
+              )}
+            </div>
           </div>
 
-          <RedditVideoCanvas
-            ref={canvasHandleRef}
-            aspectRatio={aspectRatio}
-            script={script}
-            timedSegments={timedSegments}
-            currentTimeSec={currentTimeSec}
-            isPlaying={isPlaying}
-            visualMode={visualMode}
-            cardTheme={cardTheme}
-            accentColor={accentColor}
-            background={background}
-            onCorsFallback={handleCorsFallback}
-          />
+          {/* Mantém RedditVideoCanvas sempre montado para preservar <video> e timestamp */}
+          <div className={previewMode === 'video' ? 'block' : 'hidden'}>
+            <RedditVideoCanvas
+              ref={canvasHandleRef}
+              aspectRatio={aspectRatio}
+              script={script}
+              timedSegments={timedSegments}
+              currentTimeSec={currentTimeSec}
+              isPlaying={isPlaying}
+              visualMode={visualMode}
+              cardTheme={cardTheme}
+              accentColor={accentColor}
+              background={background}
+              onCorsFallback={handleCorsFallback}
+            />
+          </div>
+
+          {previewMode === 'thumbnail' && (
+            <div className="space-y-3">
+              <ThumbnailPreviewCanvas
+                ref={thumbnailCanvasHandleRef}
+                variant={activeThumbnailVariant}
+                settings={thumbnailSettings}
+                redditMeta={thumbnailRedditMeta}
+                backdropSrc={activeThumbnailBackdrop.src}
+                onExportError={(msg) => setThumbImageError(msg)}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadThumbnail('png')}
+                  className="cursor-pointer rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white transition hover:bg-emerald-500"
+                >
+                  ⬇ Baixar PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadThumbnail('jpeg')}
+                  className="cursor-pointer rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-200 transition hover:bg-emerald-500/25"
+                >
+                  ⬇ Baixar JPG
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handleCaptureVideoFrameForThumbnail}
+                className="w-full cursor-pointer rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-xs font-bold text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                🎞️ Capturar Frame Atual do Vídeo ({formatClock(currentTimeSec)})
+              </button>
+            </div>
+          )}
 
           {corsWarning && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-300">
@@ -1807,6 +2591,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
           </div>
         </div>
       </aside>
+      </div>
     </div>
   );
 }

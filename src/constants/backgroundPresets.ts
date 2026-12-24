@@ -6,6 +6,8 @@ import type {
   ScriptPhase,
   TargetDuration,
   TensionLevel,
+  ThumbnailConceptVariant,
+  ThumbnailLayoutPreset,
   VoiceOption,
 } from '../types/studio.types';
 
@@ -189,6 +191,70 @@ export const SAMPLE_REDDIT_POST: RedditStoryItem = {
   ],
 };
 
+export const THUMBNAIL_LAYOUT_OPTIONS: Array<{
+  id: ThumbnailLayoutPreset;
+  name: string;
+  description: string;
+}> = [
+  {
+    id: 'reddit_spotlight',
+    name: 'Reddit Spotlight',
+    description: 'Selo no topo, manchete gigante com palavra-chave e card autêntico inclinado.',
+  },
+  {
+    id: 'split_drama',
+    name: 'Split Drama',
+    description: 'Divisão editorial com barra de tensão separando arte cinematográfica e card.',
+  },
+  {
+    id: 'viral_shock',
+    name: 'Viral Shock',
+    description: 'Foco máximo na arte com pílula glass do Reddit e tipografia de alto impacto.',
+  },
+];
+
+export const SAMPLE_THUMBNAIL_CONCEPTS: ThumbnailConceptVariant[] = [
+  {
+    id: 'thumb-1',
+    angle: 'shock',
+    angleLabel: 'Choque / Revelação',
+    headline: 'ELE PERDEU O MAIOR CLIENTE',
+    highlightWord: 'PERDEU',
+    badgeText: 'EXPOSIÇÃO TOTAL',
+    subtext: 'O chefe mandou seguir o manual de 2018 ao pé da letra. Em 48 horas o contrato milionário caiu.',
+    layoutPreset: 'reddit_spotlight',
+    recommendedAccentHex: '#FF4500',
+    imagePrompt:
+      'Dramatic cinematic corporate office at night during a storm, glowing red computer screen illuminating an empty glass desk, scattered official paper binders, high contrast volumetric lighting, ultra sharp moody photography, no text, no letters, no watermark',
+  },
+  {
+    id: 'thumb-2',
+    angle: 'tension',
+    angleLabel: 'Tensão Máxima',
+    headline: 'OBEDECI CADA LINHA DO MANUAL',
+    highlightWord: 'MANUAL',
+    badgeText: 'VINGANÇA FRIA',
+    subtext: 'Pedi a ordem por e-mail antes da crise. Quando o servidor caiu na sexta às 19h, só enviei o protocolo.',
+    layoutPreset: 'split_drama',
+    recommendedAccentHex: '#FACC15',
+    imagePrompt:
+      'Close-up moody shot of a thick worn corporate binder resting beside a glowing laptop and cold coffee cup in a dim executive boardroom, intense yellow rim light cutting through deep dark shadows, tense thriller atmosphere, cinematic film grain, no text, no letters, no watermark',
+  },
+  {
+    id: 'thumb-3',
+    angle: 'mystery',
+    angleLabel: 'Mistério',
+    headline: '48 HORAS PARA O COLAPSO',
+    highlightWord: 'COLAPSO',
+    badgeText: 'ALERTA VERMELHO',
+    subtext: 'O e-mail em letras maiúsculas que ninguém esperava virar prova decisiva na segunda de manhã.',
+    layoutPreset: 'viral_shock',
+    recommendedAccentHex: '#22D3EE',
+    imagePrompt:
+      'Dark futuristic skyscraper hallway illuminated by pulsing cyan emergency reflections on polished floor, ominous silhouette staring through rain-streaked glass window at night city skyline, dramatic depth of field, high retention thriller aesthetic, no text, no letters, no watermark',
+  },
+];
+
 export const SAMPLE_STUDIO_SCRIPT: GeneratedStudioScript = {
   title: 'O manual de 2018 que custou o maior cliente',
   archetype: 'revenge',
@@ -250,4 +316,5 @@ export const SAMPLE_STUDIO_SCRIPT: GeneratedStudioScript = {
       estimatedDurationSec: 6,
     },
   ],
+  thumbnailConcepts: SAMPLE_THUMBNAIL_CONCEPTS,
 };

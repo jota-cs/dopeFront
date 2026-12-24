@@ -66,6 +66,63 @@ export type StoryArchetype =
 export type VisualReadingMode = 'hook_card_captions' | 'reading_in_card';
 export type RedditCardTheme = 'dark' | 'light';
 
+export type ThumbnailLayoutPreset = 'reddit_spotlight' | 'split_drama' | 'viral_shock';
+export type ThumbnailAngle = 'shock' | 'tension' | 'mystery';
+export type ThumbnailModelTier = 'balanced' | 'fast';
+export type ThumbnailBackdropMode = 'ai_art' | 'video_frame' | 'custom_image';
+
+export interface ThumbnailConceptVariant {
+  id: string;
+  angle: ThumbnailAngle;
+  angleLabel: string;
+  headline: string;
+  highlightWord: string;
+  badgeText: string;
+  subtext: string;
+  layoutPreset: ThumbnailLayoutPreset;
+  recommendedAccentHex: string;
+  imagePrompt: string;
+}
+
+export interface GenerateThumbnailConceptsRequest {
+  context: {
+    title: string;
+    subreddit: string;
+    author: string;
+    upsLabel?: string;
+    commentsLabel?: string;
+    hookTitle: string;
+    archetype: StoryArchetype;
+    tensionLevel: TensionLevel;
+    aspectRatio: AspectRatio;
+    language: ScriptLanguage;
+    accentColor?: string;
+    cardTheme?: RedditCardTheme;
+    segmentsSummary: string;
+  };
+}
+
+export interface GeneratedThumbnailConceptsResponse {
+  variants: ThumbnailConceptVariant[];
+}
+
+export interface GenerateThumbnailImageRequest {
+  prompt: string;
+  aspectRatio: AspectRatio;
+  modelTier?: ThumbnailModelTier;
+}
+
+export interface ThumbnailVisualSettings {
+  aspectRatio: AspectRatio;
+  backdropMode: ThumbnailBackdropMode;
+  dimOverlay: number;
+  cardTiltDeg: number;
+  showRedditCard: boolean;
+  showTensionGlow: boolean;
+  accentColor: string;
+  cardTheme: RedditCardTheme;
+}
+
 export interface StudioScriptSegment {
   id: string;
   phase: ScriptPhase;
@@ -87,6 +144,7 @@ export interface GeneratedStudioScript {
     hookTitle: string;
   };
   segments: StudioScriptSegment[];
+  thumbnailConcepts?: ThumbnailConceptVariant[];
 }
 
 export interface StudioTtsRequest {

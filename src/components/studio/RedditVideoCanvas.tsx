@@ -12,11 +12,15 @@ import type {
   VisualReadingMode,
 } from '../../types/studio.types';
 import type { TimedSegment } from '../../utils/timelineSync';
-import { renderRedditVideoFrame } from './canvasRenderer';
+import {
+  drawProceduralBackground,
+  renderRedditVideoFrame,
+} from './canvasRenderer';
 
 export interface RedditVideoCanvasHandle {
   getCanvasElement: () => HTMLCanvasElement | null;
   getVideoElement: () => HTMLVideoElement | null;
+  captureBackgroundFrameDataUrl: (targetAspectRatio: AspectRatio) => string | null;
 }
 
 interface RedditVideoCanvasProps {
@@ -51,6 +55,11 @@ export const RedditVideoCanvas = forwardRef<RedditVideoCanvasHandle, RedditVideo
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const corsNotifiedForUrlRef = useRef<string | null>(null);
+    const latestBgRef = useRef<BackgroundConfig>(background);
+    const latestTimeRef = useRef<number>(currentTimeSec);
+
+    latestBgRef.current = background;
+    latestTimeRef.current = currentTimeSec;
 
     const width = aspectRatio === '9:16' ? 1080 : 1920;
     const height = aspectRatio === '9:16' ? 1920 : 1080;
@@ -58,7 +67,66 @@ export const RedditVideoCanvas = forwardRef<RedditVideoCanvasHandle, RedditVideo
     useImperativeHandle(ref, () => ({
       getCanvasElement: () => canvasRef.current,
       getVideoElement: () => videoRef.current,
-    }));
+      captureBackgroundFrameDataUrl: (targetAspectRatio: AspectRatio) => {
+        const targetW = targetAspectRatio === '9:16' ? 1080 : 1280;
+        const targetH = targetAspectRatio === '9:16' ? 1920 : 720;
+        const currentBg = latestBgRef.current;
+        const currentTime = latestTimeRef.current;
+        const videoEl = videoRef.current;
+
+        const renderProceduralToDataUrl = (): string | null => {
+          const safeCanvas = document.createElement('canvas');
+          safeCanvas.width = targetW;
+          safeCanvas.height = targetH;
+          const safeCtx = safeCanvas.getContext('2d');
+          if (!safeCtx) return null;
+          drawProceduralBackground(
+            safeCtx,
+            targetW,
+            targetH,
+            currentBg.proceduralPreset,
+            currentTime,
+          );
+          return safeCanvas.toDataURL('image/jpeg', 0.92);
+        };
+
+        if (
+          currentBg.type !== 'procedural' &&
+          currentBg.videoUrl &&
+          videoEl &&
+          videoEl.readyState >= 2 &&
+          videoEl.videoWidth > 0 &&
+          videoEl.videoHeight > 0
+        ) {
+          const offscreen = document.createElement('canvas');
+          offscreen.width = targetW;
+          offscreen.height = targetH;
+          const offCtx = offscreen.getContext('2d');
+          if (!offCtx) return null;
+
+          try {
+            const vw = videoEl.videoWidth;
+            const vh = videoEl.videoHeight;
+            const scale = Math.max(targetW / vw, targetH / vh);
+            const drawW = vw * scale;
+            const drawH = vh * scale;
+            const offsetX = (targetW - drawW) / 2;
+            const offsetY = (targetH - drawH) / 2;
+
+            offCtx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
+            // Valida ausência de taint CORS antes de exportar
+            offCtx.getImageData(0, 0, 1, 1);
+            return offscreen.toDataURL('image/jpeg', 0.92);
+          } catch {
+            // Canvas contaminado por CORS: recria canvas limpo com procedural
+            onCorsFallback?.();
+            return renderProceduralToDataUrl();
+          }
+        }
+
+        return renderProceduralToDataUrl();
+      },
+    }), [onCorsFallback]);
 
     // Limpa flag de aviso quando troca a URL do background
     useEffect(() => {
