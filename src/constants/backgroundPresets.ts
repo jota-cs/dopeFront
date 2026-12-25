@@ -2,6 +2,7 @@ import type {
   BackgroundPresetOption,
   CustomExternalBgPreset,
   GeneratedStudioScript,
+  GsapAnimationStyle,
   RedditStoryItem,
   ScriptPhase,
   TargetDuration,
@@ -34,6 +35,34 @@ export const PROCEDURAL_BACKGROUND_PRESETS: BackgroundPresetOption[] = [
     subtitle: 'Ondas atmosféricas e faíscas âmbar para histórias de suspense e mistério.',
     badge: 'Suspense',
     accentGradient: 'from-amber-500/30 via-orange-600/20 to-zinc-950',
+  },
+];
+
+export interface GsapAnimationOption {
+  id: GsapAnimationStyle;
+  name: string;
+  description: string;
+  badge: string;
+}
+
+export const GSAP_ANIMATION_OPTIONS: GsapAnimationOption[] = [
+  {
+    id: 'pop_dynamic',
+    name: 'Pop Dinâmico (TikTok/Shorts)',
+    description: 'Entradas elásticas (back.out) e destaque vibrante palavra por palavra.',
+    badge: 'Viral',
+  },
+  {
+    id: 'editorial_smooth',
+    name: 'Editorial Suave (Glassmorphism)',
+    description: 'Transições elegantes (power3.out) e leitura confortável em card fosco.',
+    badge: 'Glass',
+  },
+  {
+    id: 'kinetic_tension',
+    name: 'Tensão Cinética (Zoom & Impacto)',
+    description: 'Push de câmera sutil nas fases de tensão/clímax e pop intenso nas palavras.',
+    badge: 'Drama',
   },
 ];
 

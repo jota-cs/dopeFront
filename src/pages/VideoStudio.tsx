@@ -6,6 +6,7 @@ import {
   useState,
   type ChangeEvent,
 } from 'react';
+import { HyperframesPreviewPlayer } from '../components/studio/HyperframesPreviewPlayer';
 import {
   QuickProductionBar,
   type QuickProductionSelection,
@@ -25,6 +26,7 @@ import {
   ACCENT_COLOR_OPTIONS,
   DURATION_OPTIONS,
   GEMINI_VOICE_OPTIONS,
+  GSAP_ANIMATION_OPTIONS,
   loadCustomExternalBgPresets,
   PHASE_LABELS,
   PROCEDURAL_BACKGROUND_PRESETS,
@@ -36,6 +38,7 @@ import {
   TENSION_OPTIONS,
 } from '../constants/backgroundPresets';
 import { useCanvasVideoExporter } from '../hooks/useCanvasVideoExporter';
+import { useHyperframesRenderer } from '../hooks/useHyperframesRenderer';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import { api } from '../services/api';
 import type {
@@ -47,6 +50,8 @@ import type {
   GeneratedThumbnailConceptsResponse,
   GenerateThumbnailConceptsRequest,
   GenerateThumbnailImageRequest,
+  GsapAnimationStyle,
+  HyperframesQuality,
   ProceduralPresetId,
   RedditCardTheme,
   RedditStoryItem,
@@ -61,8 +66,16 @@ import type {
   ThumbnailConceptVariant,
   ThumbnailModelTier,
   ThumbnailVisualSettings,
+  VideoRenderEngine,
   VisualReadingMode,
 } from '../types/studio.types';
+import {
+  buildHyperframesHtml,
+  buildHyperframesProjectJson,
+  exportHyperframesZip,
+  resolveHyperframesAudioFilename,
+  resolveHyperframesBackgroundFilename,
+} from '../utils/hyperframesBuilder';
 import {
   buildTimedTimeline,
   computeFallbackTotalDuration,
@@ -165,6 +178,16 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const [scriptSuccess, setScriptSuccess] = useState('');
 
   // Visual & Background
+  const [renderEngine, setRenderEngine] = useState<VideoRenderEngine>('hyperframes');
+  const [gsapStyle, setGsapStyle] = useState<GsapAnimationStyle>('pop_dynamic');
+  const [hyperframesQuality, setHyperframesQuality] = useState<HyperframesQuality>('standard');
+  const [localBackgroundFile, setLocalBackgroundFile] = useState<File | null>(null);
+  const [zipExporting, setZipExporting] = useState(false);
+  const [zipError, setZipError] = useState('');
+  const [hyperframesPreviewError, setHyperframesPreviewError] = useState('');
+  const zipObjectUrlRef = useRef<string | null>(null);
+  const zipRevokeTimerRef = useRef<number | null>(null);
+
   const [visualMode, setVisualMode] = useState<VisualReadingMode>('hook_card_captions');
   const [cardTheme, setCardTheme] = useState<RedditCardTheme>('dark');
   const [accentColor, setAccentColor] = useState<string>(ACCENT_COLOR_OPTIONS[0].hex);
@@ -254,8 +277,9 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const [quickSteps, setQuickSteps] = useState<QuickProductionStepState[]>(INITIAL_QUICK_STEPS);
   const [quickRunning, setQuickRunning] = useState(false);
 
-  // Exportador Canvas
+  // Exportadores (HyperFrames & Fallback Canvas)
   const exporter = useCanvasVideoExporter();
+  const hyperframes = useHyperframesRenderer();
 
   // Áudio ativo conforme modo escolhido (ou fallback para o outro se só um existir)
   const activeAudioBlob = useMemo<Blob | null>(() => {
@@ -285,6 +309,36 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
   const timedSegments = useMemo(
     () => buildTimedTimeline(script.segments, totalDurationSec),
     [script.segments, totalDurationSec],
+  );
+
+  const hyperframesPreviewHtml = useMemo(
+    () =>
+      buildHyperframesHtml({
+        aspectRatio,
+        script,
+        timedSegments,
+        totalDurationSec,
+        visualMode,
+        cardTheme,
+        accentColor,
+        gsapStyle,
+        background,
+        audioSrc: activeAudioUrl,
+        backgroundVideoSrc:
+          background.type !== 'procedural' ? (background.videoUrl ?? null) : null,
+      }),
+    [
+      accentColor,
+      activeAudioUrl,
+      aspectRatio,
+      background,
+      cardTheme,
+      gsapStyle,
+      script,
+      timedSegments,
+      totalDurationSec,
+      visualMode,
+    ],
   );
 
   const snapshot = useMemo(
@@ -419,6 +473,14 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       if (customThumbnailBackdropUrlRef.current) {
         URL.revokeObjectURL(customThumbnailBackdropUrlRef.current);
         customThumbnailBackdropUrlRef.current = null;
+      }
+      if (zipRevokeTimerRef.current !== null) {
+        window.clearTimeout(zipRevokeTimerRef.current);
+        zipRevokeTimerRef.current = null;
+      }
+      if (zipObjectUrlRef.current) {
+        URL.revokeObjectURL(zipObjectUrlRef.current);
+        zipObjectUrlRef.current = null;
       }
     };
   }, []);
@@ -1139,6 +1201,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
 
   function handleSelectProceduralPreset(preset: ProceduralPresetId) {
     setCorsWarning('');
+    setLocalBackgroundFile(null);
     setBackground((prev) => ({
       ...prev,
       type: 'procedural',
@@ -1155,6 +1218,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     }
     const url = URL.createObjectURL(file);
     localVideoObjectUrlRef.current = url;
+    setLocalBackgroundFile(file);
     setCorsWarning('');
     setBackground((prev) => ({
       ...prev,
@@ -1170,6 +1234,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
     if (!url) return;
     const updated = saveCustomExternalBgPreset(externalBgLabelInput || 'Loop Externo', url);
     setCustomBgPresets(updated);
+    setLocalBackgroundFile(null);
     setCorsWarning('');
     setBackground((prev) => ({
       ...prev,
@@ -1318,6 +1383,123 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
       setDraftsError(
         err instanceof Error ? err.message : 'Não foi possível excluir o rascunho.',
       );
+    }
+  }
+
+  const handleHyperframesPreviewError = useCallback((message: string) => {
+    setHyperframesPreviewError(message);
+  }, []);
+
+  async function handleStartHyperframesRender() {
+    setIsPlaying(false);
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+    }
+    setZipError('');
+
+    const audioFilename = activeAudioBlob
+      ? resolveHyperframesAudioFilename(activeAudioBlob)
+      : undefined;
+    const attachedBgFile = background.type === 'local_file' ? localBackgroundFile : null;
+    const bgFilename = attachedBgFile
+      ? resolveHyperframesBackgroundFilename(attachedBgFile)
+      : undefined;
+
+    const renderHtml = buildHyperframesHtml({
+      aspectRatio,
+      script,
+      timedSegments,
+      totalDurationSec,
+      visualMode,
+      cardTheme,
+      accentColor,
+      gsapStyle,
+      background,
+      audioSrc: audioFilename ? `assets/${audioFilename}` : null,
+      backgroundVideoSrc: bgFilename
+        ? `assets/${bgFilename}`
+        : background.type === 'external_url'
+          ? (background.videoUrl ?? null)
+          : null,
+    });
+
+    await hyperframes.startHyperframesRender({
+      html: renderHtml,
+      hyperframesJson: buildHyperframesProjectJson(),
+      fps: 30,
+      quality: hyperframesQuality,
+      format: 'mp4',
+      audioBlob: activeAudioBlob,
+      audioFilename,
+      backgroundVideoFile: attachedBgFile,
+      backgroundFilename: bgFilename,
+    });
+  }
+
+  async function handleDownloadHyperframesZip() {
+    if (zipExporting) return;
+    setZipExporting(true);
+    setZipError('');
+
+    try {
+      const audioFilename = activeAudioBlob
+        ? resolveHyperframesAudioFilename(activeAudioBlob)
+        : undefined;
+      const attachedBgFile = background.type === 'local_file' ? localBackgroundFile : null;
+      const bgFilename = attachedBgFile
+        ? resolveHyperframesBackgroundFilename(attachedBgFile)
+        : undefined;
+
+      const zipBlob = await exportHyperframesZip({
+        aspectRatio,
+        script,
+        timedSegments,
+        totalDurationSec,
+        visualMode,
+        cardTheme,
+        accentColor,
+        gsapStyle,
+        background,
+        audioBlob: activeAudioBlob,
+        audioFilename,
+        backgroundVideoFile: attachedBgFile,
+        backgroundFilename: bgFilename,
+      });
+
+      if (zipRevokeTimerRef.current !== null) {
+        window.clearTimeout(zipRevokeTimerRef.current);
+        zipRevokeTimerRef.current = null;
+      }
+      if (zipObjectUrlRef.current) {
+        URL.revokeObjectURL(zipObjectUrlRef.current);
+      }
+
+      const url = URL.createObjectURL(zipBlob);
+      zipObjectUrlRef.current = url;
+
+      const safeSub = (script.redditCard.subreddit || 'reddit').replace(/[^\w-]/g, '_');
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `hyperframes-${safeSub}-${aspectRatio.replace(':', 'x')}.zip`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      zipRevokeTimerRef.current = window.setTimeout(() => {
+        zipRevokeTimerRef.current = null;
+        if (zipObjectUrlRef.current === url) {
+          URL.revokeObjectURL(url);
+          zipObjectUrlRef.current = null;
+        }
+      }, 2000);
+    } catch (err: unknown) {
+      setZipError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível empacotar o projeto HyperFrames (.zip).',
+      );
+    } finally {
+      setZipExporting(false);
     }
   }
 
@@ -2026,6 +2208,45 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
               </div>
             </div>
 
+            {/* Estilo de Animação GSAP (HyperFrames) */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-white">
+                  Estilo de Animação GSAP (HyperFrames)
+                </h2>
+                <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-[10px] font-bold text-orange-300">
+                  ⚡ Motor HTML + GSAP
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {GSAP_ANIMATION_OPTIONS.map((opt) => {
+                  const isActive = gsapStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setGsapStyle(opt.id)}
+                      className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
+                        isActive
+                          ? 'border-orange-500 bg-orange-500/10 ring-1 ring-orange-500/40'
+                          : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white">{opt.name}</span>
+                        <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
+                          {opt.badge}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-snug text-slate-400">
+                        {opt.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Tema do Card & Cor de Destaque */}
             <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2">
               <div className="space-y-2">
@@ -2217,6 +2438,7 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
                         type="button"
                         onClick={() => {
                           setCorsWarning('');
+                          setLocalBackgroundFile(null);
                           setBackground((prev) => ({
                             ...prev,
                             type: 'external_url',
@@ -2388,26 +2610,47 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-white">
-                {previewMode === 'video' ? 'Preview Live & Render' : 'Preview da Thumbnail'}
+                {previewMode === 'thumbnail'
+                  ? 'Preview da Thumbnail'
+                  : renderEngine === 'hyperframes'
+                    ? 'Preview HyperFrames (GSAP)'
+                    : 'Preview Canvas Fallback'}
               </h2>
               <p className="text-[11px] text-slate-400">
-                {previewMode === 'video'
-                  ? `${aspectRatio === '9:16' ? '1080×1920 (Shorts/TikTok)' : '1920×1080 (YouTube)'} • ${activePhaseLabel}`
-                  : `${thumbnailSettings.aspectRatio === '9:16' ? '1080×1920' : '1280×720'} • ${activeThumbnailVariant.angleLabel}`}
+                {previewMode === 'thumbnail'
+                  ? `${thumbnailSettings.aspectRatio === '9:16' ? '1080×1920' : '1280×720'} • ${activeThumbnailVariant.angleLabel}`
+                  : `${aspectRatio === '9:16' ? '1080×1920 (Shorts/TikTok)' : '1920×1080 (YouTube)'} • ${activePhaseLabel}`}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-0.5">
                 <button
                   type="button"
-                  onClick={() => setPreviewMode('video')}
+                  onClick={() => {
+                    setPreviewMode('video');
+                    setRenderEngine('hyperframes');
+                  }}
                   className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
-                    previewMode === 'video'
+                    previewMode === 'video' && renderEngine === 'hyperframes'
                       ? 'bg-orange-600 text-white'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Vídeo
+                  ⚡ HyperFrames
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewMode('video');
+                    setRenderEngine('canvas_fallback');
+                  }}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                    previewMode === 'video' && renderEngine === 'canvas_fallback'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  🎨 Canvas
                 </button>
                 <button
                   type="button"
@@ -2418,10 +2661,10 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  Thumbnail
+                  🖼️ Thumbnail
                 </button>
               </div>
-              {previewMode === 'video' && (
+              {previewMode === 'video' && renderEngine === 'canvas_fallback' && (
                 <span className="rounded-full bg-slate-800 px-2.5 py-1 font-mono text-[11px] font-bold text-orange-400">
                   {formatClock(currentTimeSec)} / {formatClock(totalDurationSec)}
                 </span>
@@ -2429,8 +2672,12 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
             </div>
           </div>
 
-          {/* Mantém RedditVideoCanvas sempre montado para preservar <video> e timestamp */}
-          <div className={previewMode === 'video' ? 'block' : 'hidden'}>
+          {/* Mantém RedditVideoCanvas sempre montado para captura limpa instantânea de Thumbnail */}
+          <div
+            className={
+              previewMode === 'video' && renderEngine === 'canvas_fallback' ? 'block' : 'hidden'
+            }
+          >
             <RedditVideoCanvas
               ref={canvasHandleRef}
               aspectRatio={aspectRatio}
@@ -2445,6 +2692,21 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
               onCorsFallback={handleCorsFallback}
             />
           </div>
+
+          {previewMode === 'video' && renderEngine === 'hyperframes' && (
+            <div className="space-y-2">
+              <HyperframesPreviewPlayer
+                html={hyperframesPreviewHtml}
+                aspectRatio={aspectRatio}
+                onError={handleHyperframesPreviewError}
+              />
+              {hyperframesPreviewError && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  {hyperframesPreviewError}
+                </div>
+              )}
+            </div>
+          )}
 
           {previewMode === 'thumbnail' && (
             <div className="space-y-3">
@@ -2488,64 +2750,236 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
             </div>
           )}
 
-          {/* Timeline Scrubber */}
-          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-orange-600 text-sm font-bold text-white shadow transition hover:bg-orange-500"
-                aria-label={isPlaying ? 'Pausar preview' : 'Reproduzir preview'}
-              >
-                {isPlaying ? '❚❚' : '▶'}
-              </button>
+          {/* Timeline Scrubber (modo Canvas e Thumbnail) */}
+          {(previewMode === 'thumbnail' || renderEngine === 'canvas_fallback') && (
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleTogglePlay}
+                  className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-orange-600 text-sm font-bold text-white shadow transition hover:bg-orange-500"
+                  aria-label={isPlaying ? 'Pausar preview' : 'Reproduzir preview'}
+                >
+                  {isPlaying ? '❚❚' : '▶'}
+                </button>
 
-              <div className="min-w-0 flex-1 space-y-1">
-                <input
-                  type="range"
-                  min={0}
-                  max={Math.max(0.1, totalDurationSec)}
-                  step={0.05}
-                  value={Math.min(currentTimeSec, totalDurationSec)}
-                  onChange={(e) => handleScrub(Number(e.target.value))}
-                  className="w-full cursor-pointer accent-orange-500"
-                />
-                <div className="flex gap-0.5 overflow-hidden rounded-full bg-slate-800 p-0.5">
-                  {timedSegments.map((seg) => {
-                    const widthPct =
-                      totalDurationSec > 0 ? (seg.durationSec / totalDurationSec) * 100 : 20;
-                    const isSegActive = snapshot.activeSegmentIndex === seg.index;
-                    return (
-                      <button
-                        key={seg.id}
-                        type="button"
-                        title={`${PHASE_LABELS[seg.phase]} (${formatClock(seg.startSec)})`}
-                        onClick={() => handleScrub(seg.startSec + 0.05)}
-                        style={{ width: `${widthPct}%` }}
-                        className={`h-2 cursor-pointer rounded-full transition ${
-                          isSegActive ? 'bg-orange-500' : 'bg-slate-600/70 hover:bg-slate-400'
-                        }`}
-                      />
-                    );
-                  })}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(0.1, totalDurationSec)}
+                    step={0.05}
+                    value={Math.min(currentTimeSec, totalDurationSec)}
+                    onChange={(e) => handleScrub(Number(e.target.value))}
+                    className="w-full cursor-pointer accent-orange-500"
+                  />
+                  <div className="flex gap-0.5 overflow-hidden rounded-full bg-slate-800 p-0.5">
+                    {timedSegments.map((seg) => {
+                      const widthPct =
+                        totalDurationSec > 0 ? (seg.durationSec / totalDurationSec) * 100 : 20;
+                      const isSegActive = snapshot.activeSegmentIndex === seg.index;
+                      return (
+                        <button
+                          key={seg.id}
+                          type="button"
+                          title={`${PHASE_LABELS[seg.phase]} (${formatClock(seg.startSec)})`}
+                          onClick={() => handleScrub(seg.startSec + 0.05)}
+                          style={{ width: `${widthPct}%` }}
+                          className={`h-2 cursor-pointer rounded-full transition ${
+                            isSegActive ? 'bg-orange-500' : 'bg-slate-600/70 hover:bg-slate-400'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>
-                Fase: <strong className="text-slate-200">{activePhaseLabel}</strong>
-              </span>
-              <span>{Math.round(progressPercent)}% concluído</span>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  Fase: <strong className="text-slate-200">{activePhaseLabel}</strong>
+                </span>
+                <span>{Math.round(progressPercent)}% concluído</span>
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Exportação no Navegador */}
-          <div className="space-y-2.5 border-t border-slate-800 pt-3">
-            {exporter.exportState === 'exporting' ? (
+          {/* Exportação: HyperFrames (Motor Local + ZIP) & Fallback Rápido Canvas */}
+          <div className="space-y-3 border-t border-slate-800 pt-3">
+            {renderEngine === 'hyperframes' ? (
+              <div className="space-y-2.5">
+                {/* 1. Motor Local HyperFrames */}
+                <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-100">
+                        {hyperframes.engineStatus.online ? '🟢 Online' : '⚪ Offline'}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        Motor Local HyperFrames
+                        {hyperframes.engineStatus.version
+                          ? ` v${hyperframes.engineStatus.version}`
+                          : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={hyperframes.checkingEngine}
+                      onClick={() => void hyperframes.checkEngineHealth()}
+                      className="cursor-pointer rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-slate-700 disabled:opacity-60"
+                    >
+                      {hyperframes.checkingEngine ? 'Verificando...' : '↻ Verificar'}
+                    </button>
+                  </div>
+
+                  {!hyperframes.engineStatus.online && (
+                    <p className="truncate rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 font-mono text-[10px] text-slate-400">
+                      Set-Location hyperframes-engine; npm run dev
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-400">Qualidade</span>
+                    <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+                      {(
+                        [
+                          { id: 'draft', label: 'Draft' },
+                          { id: 'standard', label: 'Standard' },
+                          { id: 'high', label: 'High' },
+                        ] as Array<{ id: HyperframesQuality; label: string }>
+                      ).map((q) => (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => setHyperframesQuality(q.id)}
+                          className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-bold transition ${
+                            hyperframesQuality === q.id
+                              ? 'bg-orange-600 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {q.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {hyperframes.renderState === 'rendering' ? (
+                    <div className="space-y-2 rounded-lg border border-orange-500/30 bg-orange-500/10 p-2.5">
+                      <div className="flex items-center justify-between text-xs font-bold text-orange-300">
+                        <span className="truncate">
+                          {hyperframes.renderMessage || 'Renderizando MP4 HD...'}
+                        </span>
+                        <span className="ml-2 shrink-0 font-mono">
+                          {hyperframes.renderProgress}%
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-400 transition-[width] duration-150"
+                          style={{ width: `${hyperframes.renderProgress}%` }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={hyperframes.cancelRender}
+                        className="w-full cursor-pointer rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                      >
+                        Cancelar Renderização
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!hyperframes.engineStatus.online}
+                      onClick={() => void handleStartHyperframesRender()}
+                      className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-orange-600 via-orange-500 to-amber-500 px-4 py-3 text-sm font-extrabold text-white shadow-lg shadow-orange-950/50 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      🎬 Renderizar MP4 HD (HyperFrames)
+                    </button>
+                  )}
+
+                  {hyperframes.renderError && (
+                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-300">
+                      {hyperframes.renderError}
+                    </div>
+                  )}
+
+                  {hyperframes.renderState === 'done' && hyperframes.renderedUrl && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-emerald-300">
+                          MP4 HD pronto (.{hyperframes.renderedFormat.toUpperCase()})
+                        </p>
+                        <p className="truncate text-[10px] text-emerald-200/70">
+                          HyperFrames {aspectRatio} • {hyperframesQuality}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <a
+                          href={hyperframes.renderedUrl}
+                          download={`dope-hyperframes-${aspectRatio.replace(':', 'x')}.${hyperframes.renderedFormat}`}
+                          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                        >
+                          ⬇ Baixar
+                        </a>
+                        <button
+                          type="button"
+                          onClick={hyperframes.cleanupRender}
+                          className="cursor-pointer rounded-lg border border-emerald-500/30 px-2 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/10"
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Baixar Projeto .zip (sempre ativo) */}
+                <button
+                  type="button"
+                  disabled={zipExporting}
+                  onClick={() => void handleDownloadHyperframesZip()}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-2.5 text-xs font-extrabold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                >
+                  {zipExporting
+                    ? 'Empacotando projeto .zip...'
+                    : '📦 Baixar Projeto HyperFrames (.zip)'}
+                </button>
+                {zipError && (
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-300">
+                    {zipError}
+                  </div>
+                )}
+
+                {/* 3. Fallback rápido pelo navegador */}
+                {exporter.exportState !== 'exporting' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartVideoExport()}
+                    className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:bg-slate-700"
+                  >
+                    ⚡ Exportar Rápido pelo Navegador
+                  </button>
+                )}
+              </div>
+            ) : (
+              exporter.exportState !== 'exporting' && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartVideoExport()}
+                  className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-950/50 transition hover:brightness-110"
+                >
+                  🎬 Renderizar &amp; Baixar Vídeo ({aspectRatio})
+                </button>
+              )
+            )}
+
+            {/* Progresso / Resultado do Exportador Canvas (visível em ambos os modos quando ativo) */}
+            {exporter.exportState === 'exporting' && (
               <div className="space-y-2 rounded-xl border border-orange-500/30 bg-orange-500/10 p-3">
                 <div className="flex items-center justify-between text-xs font-bold text-orange-300">
-                  <span>Renderizando 30 FPS...</span>
+                  <span>Renderizando no Navegador (30 FPS)...</span>
                   <span>{exporter.exportProgress}%</span>
                 </div>
                 <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -2562,14 +2996,6 @@ export function VideoStudio({ incomingPost, onIncomingPostConsumed }: VideoStudi
                   Cancelar Renderização
                 </button>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleStartVideoExport()}
-                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 px-5 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-emerald-950/50 transition hover:brightness-110"
-              >
-                🎬 Renderizar &amp; Baixar Vídeo ({aspectRatio})
-              </button>
             )}
 
             {exporter.exportError && (

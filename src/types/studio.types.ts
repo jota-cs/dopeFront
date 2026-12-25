@@ -230,3 +230,15 @@ export interface ExtractorJsonBatch {
   subreddit?: string;
   posts_relevantes?: ExtractorBatchPost[];
 }
+
+export type VideoRenderEngine = 'hyperframes' | 'canvas_fallback';
+export type GsapAnimationStyle = 'pop_dynamic' | 'editorial_smooth' | 'kinetic_tension';
+export type HyperframesQuality = 'draft' | 'standard' | 'high';
+
+export interface HyperframesEngineStatus {
+  online: boolean;
+  version?: string;
+  ffmpegReady?: boolean;
+  busy?: boolean;
+  nodeVersion?: string;
+}
